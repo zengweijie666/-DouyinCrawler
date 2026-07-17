@@ -70,3 +70,8 @@ class ExpiringLocalCache(AbstractCache):
         while True:
             self._clear()
             await asyncio.sleep(self._cron_interval)
+
+
+class LocalCache(ExpiringLocalCache):
+    """本地内存缓存的别名(向后兼容)。"""
+    pass
