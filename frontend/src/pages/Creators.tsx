@@ -140,6 +140,30 @@ function AddCreatorBar() {
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null)
   const [crawlError, setCrawlError] = useState<string | null>(null)
 
+  /**
+   * 组件挂载时检查是否有运行中的任务，自动恢复轮询。
+   * 核心逻辑：GET /crawl/tasks 查询最近任务，找到 status==="running" 的任务则恢复 activeTaskId。
+   * 解决问题：切换导航栏导致组件卸载、useState 状态丢失，回到博主页后进度消失（后端 subprocess 仍在运行）。
+   */
+  useEffect(() => {
+    let cancelled = false
+    apiClient
+      .get<CrawlTask[]>("/crawl/tasks")
+      .then((res) => {
+        if (cancelled) return
+        const running = res.data.find((t) => t.status === "running")
+        if (running) {
+          setActiveTaskId(running.task_id)
+        }
+      })
+      .catch(() => {
+        // 忽略错误，不影响页面渲染
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   /** 提交抓取任务：POST /crawl/creator，成功后记录 task_id 以启动轮询 */
   const crawlMutation = useMutation({
     mutationFn: async (vars: { url: string }) => {
