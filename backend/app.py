@@ -135,6 +135,7 @@ app.mount("/scripts", StaticFiles(directory=_SCRIPTS_DIR), name="scripts")
 # 注意: prefix="/api", 各 router 内部路径不含 /api 前缀
 from backend.routers import (  # noqa: E402
     categories,
+    crawl,
     creators,
     export,
     favorites,
@@ -150,6 +151,7 @@ app.include_router(search.router, prefix="/api", tags=["search"])
 app.include_router(favorites.router, prefix="/api", tags=["favorites"])
 app.include_router(stats.router, prefix="/api", tags=["stats"])
 app.include_router(export.router, prefix="/api", tags=["export"])
+app.include_router(crawl.router, prefix="/api", tags=["crawl"])
 
 
 # ===== 前端 SPA 托管 =====

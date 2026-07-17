@@ -10,15 +10,24 @@
  *   - 分页：上一页/下一页（total > page_size 时显示）
  *   - 加载/错误/空态均不崩溃
  *   - 博主卡片采用横向紧凑布局，与视频卡片视觉区分（非统一网格）
+ *   - 顶部添加博主抓取入口：POST /api/crawl/creator + 轮询 status 展示进度
  */
-import { useState, type KeyboardEvent } from "react"
+import { useEffect, useState, type KeyboardEvent } from "react"
 import { useNavigate } from "react-router-dom"
-import { useQuery } from "@tanstack/react-query"
-import { ChevronLeft, ChevronRight } from "lucide-react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  CircleAlert,
+  LoaderCircle,
+  TriangleAlert,
+} from "lucide-react"
 import { apiClient } from "@/lib/api"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { formatCount } from "@/lib/utils"
-import type { Creator, PaginatedResponse } from "@/lib/types"
+import type { Creator, CrawlTask, PaginatedResponse } from "@/lib/types"
 
 /** 单页大小：固定 20 */
 const PAGE_SIZE = 20
@@ -115,6 +124,167 @@ function CreatorSkeleton() {
 }
 
 /**
+ * 添加博主抓取入口。
+ * @returns 横向表单 + 进度展示（运行中/完成/失败/中断）
+ *
+ * 核心逻辑：
+ *   1. 输入 URL → 前端预校验（非空 + 含 douyin.com 或以 MS4wLjABAAAA 开头）
+ *   2. POST /api/crawl/creator 提交任务，成功后清空输入框并启动轮询
+ *   3. useQuery 轮询 GET /api/crawl/status/{task_id}，运行中每 3s 刷新
+ *   4. 完成后 invalidate 博主列表查询，3 秒后清空 activeTaskId
+ *   5. 错误按状态码归一化：400 链接无效 / 409 已有任务运行 / 其他通用错误
+ */
+function AddCreatorBar() {
+  const queryClient = useQueryClient()
+  const [crawlUrl, setCrawlUrl] = useState("")
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(null)
+  const [crawlError, setCrawlError] = useState<string | null>(null)
+
+  /** 提交抓取任务：POST /crawl/creator，成功后记录 task_id 以启动轮询 */
+  const crawlMutation = useMutation({
+    mutationFn: async (vars: { url: string }) => {
+      const res = await apiClient.post<{ task_id: string }>("/crawl/creator", vars)
+      return res.data
+    },
+    onSuccess: (data) => {
+      setActiveTaskId(data.task_id)
+      setCrawlError(null)
+      setCrawlUrl("")
+    },
+    onError: (err: unknown) => {
+      // api.ts 拦截器在 error 上挂了 status 字段
+      const status = (err as { status?: number }).status
+      if (status === 400) {
+        setCrawlError("无法解析博主链接，请检查 URL 格式")
+      } else if (status === 409) {
+        setCrawlError("已有抓取任务运行中，请等待完成")
+      } else {
+        setCrawlError(err instanceof Error ? err.message : "抓取请求失败")
+      }
+    },
+  })
+
+  /** 轮询任务状态：仅当 activeTaskId 存在时启用；运行中每 3s 轮询，其余停止 */
+  const statusQuery = useQuery({
+    queryKey: ["crawl-status", activeTaskId],
+    queryFn: async () => {
+      const res = await apiClient.get<CrawlTask>(`/crawl/status/${activeTaskId}`)
+      return res.data
+    },
+    enabled: !!activeTaskId,
+    refetchInterval: (query) => {
+      const data = query.state.data
+      return data?.status === "running" ? 3000 : false
+    },
+  })
+
+  const task = statusQuery.data
+
+  /**
+   * 完成态副作用：刷新博主列表 + 3 秒后清空 activeTaskId。
+   * 依赖 task.status 与 task.task_id，状态切到 done 时触发一次。
+   */
+  useEffect(() => {
+    if (!task || task.status !== "done") return
+    queryClient.invalidateQueries({ queryKey: ["creators"] })
+    const timer = setTimeout(() => setActiveTaskId(null), 3000)
+    return () => clearTimeout(timer)
+  }, [task?.status, task?.task_id, queryClient])
+
+  /**
+   * 提交表单：预校验 URL → 触发 mutation。
+   * 校验规则：非空 且（包含 "douyin.com" 或以 "MS4wLjABAAAA" 开头）。
+   */
+  const handleSubmit = () => {
+    const url = crawlUrl.trim()
+    if (
+      !url ||
+      (!url.includes("douyin.com") && !url.startsWith("MS4wLjABAAAA"))
+    ) {
+      setCrawlError("请输入有效的抖音博主主页链接")
+      return
+    }
+    crawlMutation.mutate({ url })
+  }
+
+  const isRunning = !!activeTaskId && task?.status === "running"
+  const buttonDisabled = crawlMutation.isPending || isRunning
+  const buttonText = buttonDisabled ? "抓取中…" : "开始抓取"
+
+  return (
+    <div className="mb-6 border-b pb-4">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!buttonDisabled) handleSubmit()
+        }}
+        className="flex flex-col gap-2 sm:flex-row sm:items-center"
+      >
+        <Input
+          value={crawlUrl}
+          onChange={(e) => setCrawlUrl(e.target.value)}
+          placeholder="粘贴抖音博主主页链接"
+          className="flex-1"
+          disabled={buttonDisabled}
+          aria-label="抖音博主主页链接"
+        />
+        <Button
+          type="submit"
+          disabled={buttonDisabled}
+          className="shrink-0"
+        >
+          {buttonDisabled && (
+            <LoaderCircle className="h-4 w-4 animate-spin" />
+          )}
+          {buttonText}
+        </Button>
+      </form>
+      <p className="mt-2 text-sm text-muted-foreground">
+        首次抓取会弹出浏览器，请扫码登录抖音
+      </p>
+
+      {/* 进度展示区：按任务状态展示不同文案与图标 */}
+      {crawlError && (
+        <div className="mt-3 flex items-center gap-2 text-sm text-destructive">
+          <CircleAlert className="h-4 w-4 shrink-0" />
+          <span>{crawlError}</span>
+        </div>
+      )}
+      {task?.status === "running" && (
+        <div className="mt-3 flex items-center gap-2 text-sm text-primary">
+          <LoaderCircle className="h-4 w-4 animate-spin" />
+          <span>
+            抓取中… 已抓取{" "}
+            <span className="tabular-nums">{task.crawled_count}</span> 个视频
+          </span>
+        </div>
+      )}
+      {task?.status === "done" && (
+        <div className="mt-3 flex items-center gap-2 text-sm text-foreground">
+          <Check className="h-4 w-4 shrink-0 text-primary" />
+          <span>
+            抓取完成，共{" "}
+            <span className="tabular-nums">{task.crawled_count}</span> 个视频
+          </span>
+        </div>
+      )}
+      {task?.status === "failed" && (
+        <div className="mt-3 flex items-center gap-2 text-sm text-destructive">
+          <CircleAlert className="h-4 w-4 shrink-0" />
+          <span>抓取失败：{task.error ?? "未知错误"}</span>
+        </div>
+      )}
+      {task?.status === "interrupted" && (
+        <div className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+          <TriangleAlert className="h-4 w-4 shrink-0" />
+          <span>任务因服务重启中断</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
  * 博主列表页：网格 + 分页。
  */
 export function Creators() {
@@ -149,6 +319,9 @@ export function Creators() {
           </span>
         )}
       </div>
+
+      {/* 添加博主抓取入口：表单 + 进度展示 */}
+      <AddCreatorBar />
 
       {/* 网格：auto-fill + minmax(280px, 1fr) */}
       <section className="mt-4">

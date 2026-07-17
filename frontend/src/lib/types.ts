@@ -9,6 +9,7 @@
  *   - Stats: 概览统计
  *   - PaginatedResponse: 分页响应
  *   - SearchResult: 检索结果
+ *   - CrawlStatus / CrawlTask: 前端触发博主抓取任务状态与任务结构
  */
 
 /** 博主 */
@@ -94,4 +95,29 @@ export interface SearchResult {
   creator_hash: string
   nickname: string
   score: number
+}
+
+/** 抓取任务状态：running 运行中 / done 完成 / failed 失败 / interrupted 因服务重启中断 */
+export type CrawlStatus = "running" | "done" | "failed" | "interrupted"
+
+/** 抓取任务（对应后端 CrawlTask 结构） */
+export interface CrawlTask {
+  /** 任务 ID（uuid4） */
+  task_id: string
+  /** 博主主页 URL */
+  url: string
+  /** 抖音 sec_user_id */
+  sec_user_id: string
+  /** 任务状态 */
+  status: CrawlStatus
+  /** 本次已抓取视频数（基线差值法：当前 aweme 总数 - baseline_count） */
+  crawled_count: number
+  /** 任务启动时 aweme 表总数（基线） */
+  baseline_count: number
+  /** 任务启动时间（unix 秒） */
+  started_at: number
+  /** 任务结束时间（unix 秒，未结束为 null） */
+  finished_at: number | null
+  /** 失败时的错误信息（无错误为 null） */
+  error: string | null
 }
