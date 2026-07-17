@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+
+# uv
+uv.lock
+
+# 项目数据(不提交)
+data/
+logs/
+browser_data/
+
+# 环境配置
+.env
+
+# IDE
+.vscode/
+.idea/
+*.swp

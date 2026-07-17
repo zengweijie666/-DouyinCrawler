@@ -1,0 +1,25 @@
+# ========== 抓取 ==========
+httpx==0.28.1
+playwright>=1.61.0
+tenacity==8.2.2
+pydantic>=2.13.4
+pyexecjs==1.5.1
+aiofiles~=23.2.1
+python-dotenv==1.0.1
+
+# ========== 存储 ==========
+aiosqlite==0.21.0
+
+# ========== 视频转口播稿 ==========
+faster-whisper>=1.0.0
+ffmpeg-python>=0.2.0
+
+# ========== 工具 ==========
+pyhumps==3.8.0
+opencv-python>=4.10.0
+pillow>=10.0.0
+numpy>=1.26.0
+
+# ========== 测试 ==========
+pytest>=7.4.0
+pytest-asyncio>=0.21.0
