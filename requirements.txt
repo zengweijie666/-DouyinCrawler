@@ -13,6 +13,7 @@ aiosqlite==0.21.0
 # ========== 视频转口播稿 ==========
 faster-whisper>=1.0.0
 ffmpeg-python>=0.2.0
+imageio-ffmpeg>=0.5.1  # 提供 ffmpeg 二进制兜底,避免系统未安装 ffmpeg
 
 # ========== 工具 ==========
 pyhumps==3.8.0
