@@ -90,6 +90,46 @@ logs/               # 运行日志
 .venv/Scripts/python.exe -m pytest tests/ -v
 ```
 
+## 前端数据查看器
+
+抓取数据后,可启动 Web 前端查看器浏览视频、阅读口播稿、搜索分类。
+
+### 首次使用:构建前端
+
+```bash
+cd frontend
+npm install        # 安装前端依赖
+npm run build      # 构建产物到 frontend/dist/
+```
+
+### 启动查看器
+
+```bash
+# 在项目根目录执行
+.venv/Scripts/python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+```
+
+浏览器访问 http://127.0.0.1:8000 即可使用。
+
+### 查看器功能
+
+- **概览页**: 博主数/视频数/口播稿总字数等统计 + 最近视频
+- **博主页**: 博主列表 + 博主详情(含视频列表)
+- **视频库**: 卡片网格,支持按博主/分类/收藏筛选,排序,全文搜索(标题+口播稿)
+- **视频详情**: 在线播放器 + 口播稿同步阅读 + 收藏/导出/归类
+- **分类管理**: 分类 CRUD + 关键词自动归类规则 + 一键自动归类
+
+### 开发模式(前后端分离)
+
+```bash
+# 终端1: 启动后端
+.venv/Scripts/python.exe -m uvicorn backend.app:app --reload --port 8000
+
+# 终端2: 启动前端 dev server
+cd frontend && npm run dev
+# 访问 http://localhost:5173 (自动代理 /api 到 :8000)
+```
+
 ## 许可
 
 仅供学习研究使用,禁止商业用途。遵守目标平台使用条款。
