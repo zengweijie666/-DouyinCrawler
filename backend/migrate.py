@@ -67,6 +67,7 @@ async def migrate_creators(db) -> int:
         - INSERT OR REPLACE 写入 creator 表
         - sec_user_id / avatar_url / signature 暂留空字符串(后续抓取补充)
         - liked_count 为 TEXT, CAST 失败返回 0, COALESCE 兜底 NULL
+    注意: 本函数不调 commit, 由调用者统一事务边界(支持事务化迁移)。
     """
     rows = await _fetchall(
         db,
@@ -104,7 +105,6 @@ async def migrate_creators(db) -> int:
                 last_crawl_ts,
             ),
         )
-    await db.commit()
     return len(rows)
 
 
@@ -118,6 +118,7 @@ async def sync_fts(db) -> int:
         - DELETE FROM scripts_fts 清空旧索引(直接操作 FTS 表, 不触发 aweme/script 触发器)
         - 从 aweme LEFT JOIN script 重新填充: 即使没有 script 的 aweme 也建索引(content=NULL)
         - 用于对已有数据(创建触发器前已存在的数据)补建索引
+    注意: 本函数不调 commit, 由调用者统一事务边界(支持事务化迁移)。
     """
     await db.execute("DELETE FROM scripts_fts")
     await db.execute(
@@ -128,21 +129,33 @@ async def sync_fts(db) -> int:
         LEFT JOIN script s ON s.aweme_id = a.aweme_id
         """
     )
-    await db.commit()
     row = await _fetchone(db, "SELECT COUNT(*) FROM scripts_fts")
     return int(row[0]) if row else 0
 
 
 async def _run() -> None:
-    """主流程: 连接 douyin.db -> init_db -> migrate_creators -> sync_fts -> 打印统计。
-    核心逻辑: 用 aiosqlite 连接 data/sqlite/douyin.db, 依次执行建表/迁移/重建索引, 打印校验信息。
+    """主流程: 连接 douyin.db -> init_db -> 事务化(migrate_creators + sync_fts) -> 打印统计。
+    核心逻辑:
+        - 用 aiosqlite 连接 data/sqlite/douyin.db
+        - init_db 执行建表与索引(幂等)
+        - migrate_creators + sync_fts 包在 BEGIN/COMMIT 事务内, 任一失败 ROLLBACK
+        - 打印校验信息
     """
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     db = await aiosqlite.connect(DB_PATH)
     try:
         await init_db(db)
-        creator_count = await migrate_creators(db)
-        fts_count = await sync_fts(db)
+
+        # 事务化: migrate_creators + sync_fts 必须同时成功或同时回滚
+        # 注意: aiosqlite 默认 isolation_level="" (deferred), 显式 BEGIN 控制事务边界
+        await db.execute("BEGIN")
+        try:
+            creator_count = await migrate_creators(db)
+            fts_count = await sync_fts(db)
+            await db.execute("COMMIT")
+        except Exception:
+            await db.execute("ROLLBACK")
+            raise
 
         aweme_row = await _fetchone(db, "SELECT COUNT(*) FROM aweme")
         aweme_count = int(aweme_row[0]) if aweme_row else 0

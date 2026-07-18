@@ -88,7 +88,8 @@ async def _generate_scripts_for_downloaded_videos() -> None:
                 os.remove(audio_path)
             processed += 1
         except Exception as e:
-            utils.logger.error(f"[Main] 视频 {aweme_dir} 转口播稿失败: {e}")
+            # logger.exception 记录完整堆栈, 便于排查转写失败原因
+            utils.logger.exception(f"[Main] 视频 {aweme_dir} 转口播稿失败: {e}")
             continue
 
     utils.logger.info(f"[Main] 口播稿生成完成,共处理 {processed} 个视频")
@@ -119,6 +120,7 @@ async def async_cleanup() -> None:
     入参: 无
     出参: 无
     核心逻辑:优先调用 CDP cleanup(若存在),否则关闭 browser_context;最后关闭数据库。
+    异常处理:用 logger.exception 记录完整堆栈, 忽略"closed/disconnected"这类正常关闭错误。
     """
     global crawler
     if crawler:
@@ -128,14 +130,14 @@ async def async_cleanup() -> None:
             except Exception as e:
                 error_msg = str(e).lower()
                 if "closed" not in error_msg and "disconnected" not in error_msg:
-                    print(f"[Main] CDP 清理错误: {e}")
+                    utils.logger.exception(f"[Main] CDP 清理错误: {e}")
         elif getattr(crawler, "browser_context", None):
             try:
                 await crawler.browser_context.close()
             except Exception as e:
                 error_msg = str(e).lower()
                 if "closed" not in error_msg and "disconnected" not in error_msg:
-                    print(f"[Main] 浏览器关闭错误: {e}")
+                    utils.logger.exception(f"[Main] 浏览器关闭错误: {e}")
     await close_db()
 
 

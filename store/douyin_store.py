@@ -25,6 +25,10 @@ from .media_store import DouYinImage, DouYinVideo
 _db_conn: Optional[aiosqlite.Connection] = None
 _db_lock = asyncio.Lock()
 
+# jsonl 并发写入锁: 保护 contents/comments/creators 三种 jsonl 文件的并发追加
+# 避免多任务交叉写入导致行混乱(同一文件被多个协程同时 aiofiles.open "a" 可能交错)
+_jsonl_lock = asyncio.Lock()
+
 
 async def get_db() -> aiosqlite.Connection:
     """获取 sqlite 连接单例。
@@ -69,10 +73,14 @@ async def _write_jsonl(item: Dict, item_type: str) -> None:
     Args:
         item: 数据字典
         item_type: contents | comments | creators
+    核心逻辑:
+        - 用模块级 _jsonl_lock 串行化并发写入, 避免行交叉
+        - aiofiles.open "a" 模式追加, 每行一个 json
     """
     path = _jsonl_path(item_type)
-    async with aiofiles.open(path, "a", encoding="utf-8") as f:
-        await f.write(json.dumps(item, ensure_ascii=False) + "\n")
+    async with _jsonl_lock:
+        async with aiofiles.open(path, "a", encoding="utf-8") as f:
+            await f.write(json.dumps(item, ensure_ascii=False) + "\n")
 
 
 def _extract_note_image_list(aweme_detail: Dict) -> List[str]:

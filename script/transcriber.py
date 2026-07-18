@@ -8,6 +8,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import List, Optional
 
+import config
 from tools import utils
 
 # 模型单例缓存(按 model_size+device+compute_type 缓存)
@@ -95,8 +96,8 @@ async def transcribe(
         segments_gen, info = model.transcribe(
             audio_path,
             language=language,
-            beam_size=5,
-            vad_filter=True,
+            beam_size=config.WHISPER_BEAM_SIZE,
+            vad_filter=config.WHISPER_VAD_FILTER,
         )
         segments = []
         for seg in segments_gen:

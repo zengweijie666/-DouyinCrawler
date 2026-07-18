@@ -2,7 +2,7 @@
 # 文件名: app.py
 # 创建时间: 2026-07-17
 # 作者: DouyinCrawler2Script
-# 功能描述: FastAPI 应用入口(实例/CORS/lifespan/静态挂载/全局异常/健康检查)
+# 功能描述: FastAPI 应用入口(实例/CORS/GZip/缓存头/请求ID/lifespan/静态挂载/全局异常/健康检查)
 """
 启动方式(项目根目录下):
     .venv\\Scripts\\python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
@@ -10,17 +10,19 @@
 说明:
 - 后端只读取 data/sqlite/douyin.db, 不修改 store/ 目录下任何抓取逻辑
 - 静态文件挂载用于前端访问 /media/{aweme_id}/video.mp4 与 /scripts/{aweme_id}_script.txt
-- routers 在 Task 3 注册, 此处预留位置
+- 中间件顺序(从外到内): CORS → GZip → 请求ID+缓存头 → 路由
 """
 import hashlib
 import logging
 import os
 import sys
 import time
+import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -88,6 +90,37 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# GZip 压缩: 响应体 > 1KB 自动 gzip, 减少 API JSON 与静态文本带宽
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+
+@app.middleware("http")
+async def add_request_id_and_cache_headers(request: Request, call_next):
+    """HTTP 中间件: 注入 X-Request-ID 响应头 + 静态资源缓存头。
+    Args:
+        request: FastAPI Request
+        call_next: 下一个中间件/路由处理函数
+    Returns:
+        Response: 附加 X-Request-ID 与(可选) Cache-Control 头
+    核心逻辑:
+        1. 优先复用客户端 X-Request-ID, 否则生成 uuid4
+        2. 将 request_id 挂到 request.state 供后续异常处理器读取
+        3. 响应头注入 X-Request-ID
+        4. /assets/* 路径(Vite hash 命名)设 1 年 immutable 长缓存
+        5. 根路径 / 或返回 index.html 时设 no-cache(始终校验)
+    """
+    request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    request.state.request_id = request_id
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    # /assets/* 是 Vite hash 命名资源, 可长期缓存
+    if request.url.path.startswith("/assets/"):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    # 根路径返回 index.html, 必须始终校验以加载最新版本
+    elif request.url.path == "/" or request.url.path.endswith(".html"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
 
 # 全局异常处理: 捕获未处理异常, 返回 500
 @app.exception_handler(Exception)
@@ -95,14 +128,17 @@ async def global_exception_handler(request: Request, exc: Exception):
     """全局未捕获异常处理。
     Returns:
         JSONResponse: status_code=500, body 含 detail 与 trace_id(不泄露内部错误)
-    核心逻辑: 记录 ERROR 日志含完整堆栈, 返回 trace_id 供排查, 不返回 error 字段。
+    核心逻辑: 记录 ERROR 日志含完整堆栈与 request_id, 返回 trace_id 供排查。
     """
-    # 生成 trace_id: 路径+时间戳 hash, 用于日志关联
-    trace_id = hashlib.sha1(f"{request.url.path}:{time.time()}".encode()).hexdigest()[:12]
-    logger.exception("未捕获异常 path=%s trace_id=%s: %s", request.url.path, trace_id, exc)
+    # 优先复用中间件注入的 request_id, 否则生成 trace_id
+    request_id = getattr(request.state, "request_id", None)
+    if not request_id:
+        request_id = hashlib.sha1(f"{request.url.path}:{time.time()}".encode()).hexdigest()[:12]
+    logger.exception("未捕获异常 path=%s request_id=%s: %s", request.url.path, request_id, exc)
     return JSONResponse(
         status_code=500,
-        content={"detail": "内部服务器错误", "trace_id": trace_id},
+        content={"detail": "内部服务器错误", "trace_id": request_id},
+        headers={"X-Request-ID": request_id},
     )
 
 
