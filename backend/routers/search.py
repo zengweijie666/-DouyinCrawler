@@ -9,11 +9,15 @@
 
 核心逻辑:
 - jieba.cut_for_search(q) 对查询词分词, 用空格连接
-- FTS5 MATCH 表达式中空格分隔的多个词默认 AND 语义(更精确)
+- FTS5 MATCH 表达式中每个 token 用双引号包裹为字面量, 避免特殊字符触发语法
 - snippet() 生成高亮片段, rank 为 BM25 得分
-- jieba 首次加载较慢, 在模块级 initialize() 预热一次
+- jieba 首次加载较慢, 采用懒加载(线程安全)避免模块导入阻塞
+- snippet 输出做 HTML 转义, 保留 <mark> 高亮标签, 防止 XSS
 """
+import html
 import logging
+import re
+import threading
 from typing import List
 
 import jieba
@@ -23,33 +27,75 @@ from backend.db import get_db
 from backend.routers._common import scan_existing_video_aweme_ids
 from backend.schemas import PaginatedResponse, SearchResult
 
-# 模块级初始化 jieba(只执行一次, 避免 API 首次请求延迟)
+# jieba 懒加载(线程安全): 模块导入时不初始化, 首次搜索时才 initialize
 jieba.setLogLevel(logging.WARNING)
-jieba.initialize()
+
+_jieba_init_lock = threading.Lock()
+_jieba_initialized = False
+
+# 匹配 <mark>...</mark> 标签(用于 snippet 转义时保留高亮)
+_MARK_PATTERN = re.compile(r'(<mark>.*?</mark>)', re.DOTALL)
+
+
+def _ensure_jieba_initialized() -> None:
+    """懒加载 jieba 词典(线程安全)。
+    核心逻辑: 首次调用时 initialize, 后续直接返回。采用双检锁避免重复初始化。
+    """
+    global _jieba_initialized
+    if _jieba_initialized:
+        return
+    with _jieba_init_lock:
+        if not _jieba_initialized:
+            jieba.initialize()
+            _jieba_initialized = True
+
+
+def _build_match_expr(tokens: list[str]) -> str:
+    """构造 FTS5 MATCH 表达式,每个 token 用双引号包裹并转义内部双引号。
+    Args:
+        tokens: jieba 分词后的 token 列表
+    Returns:
+        str: FTS5 MATCH 表达式,如 `"算法" "动态规划"`
+    核心逻辑:
+        - 每个 token 用 "..." 包裹,作为字面量匹配(不触发前缀通配等)
+        - 内部双引号 " 转义为 ""(FTS5 转义规则)
+        - 空 token 跳过
+    """
+    escaped = []
+    for tok in tokens:
+        tok = tok.strip()
+        if not tok:
+            continue
+        # 转义内部双引号: " -> ""
+        tok_escaped = tok.replace('"', '""')
+        escaped.append(f'"{tok_escaped}"')
+    return " ".join(escaped)
+
+
+def _escape_snippet(snippet: str) -> str:
+    """对 FTS5 snippet 输出做 HTML 转义,保留 <mark> 标签。
+    Args:
+        snippet: FTS5 snippet 函数输出的字符串,含 <mark>...</mark> 高亮标签
+    Returns:
+        str: 转义后的字符串,<mark> 标签保留,其余 HTML 字符转义
+    核心逻辑:
+        - 用正则分割出 <mark>...</mark> 段与普通段
+        - 普通段用 html.escape 转义 < >& " '
+        - <mark> 段保留原样
+        - 重新拼接
+    """
+    parts = _MARK_PATTERN.split(snippet)
+    result = []
+    for i, part in enumerate(parts):
+        # 偶数索引是非 <mark> 段, 奇数索引是 <mark>...</mark> 段
+        if i % 2 == 0:
+            result.append(html.escape(part, quote=True))
+        else:
+            result.append(part)
+    return "".join(result)
+
 
 router = APIRouter()
-
-
-def _build_match_expr(q: str) -> str:
-    """用 jieba 分词构造 FTS5 MATCH 表达式。
-    Args:
-        q: 原始查询字符串
-    Returns:
-        str: 分词后空格连接的字符串(FTS5 默认 AND 语义)
-    核心逻辑:
-        - jieba.cut_for_search 适合搜索引擎分词(更细粒度)
-        - 过滤空白词, 去重
-        - 用空格连接(FTS5 会按 token 匹配)
-    """
-    tokens = [t for t in jieba.cut_for_search(q) if t.strip()]
-    # 去重保序
-    seen = set()
-    uniq_tokens = []
-    for t in tokens:
-        if t not in seen:
-            seen.add(t)
-            uniq_tokens.append(t)
-    return " ".join(uniq_tokens)
 
 
 @router.get("/search", response_model=PaginatedResponse[SearchResult])
@@ -71,12 +117,25 @@ async def search(
         - JOIN aweme 取 title/creator_hash/nickname(FTS 表里的 title 可能滞后,
           以 aweme 表为准)
         - snippet 高亮 content 列(列索引 2)
+        - snippet 输出做 HTML 转义, 保留 <mark>, 防止 XSS
         - 分页用 OFFSET
     """
     if not q or not q.strip():
         return PaginatedResponse[SearchResult](items=[], total=0, page=page, page_size=page_size)
 
-    match_expr = _build_match_expr(q)
+    # 懒加载 jieba(首次调用时 initialize)
+    _ensure_jieba_initialized()
+
+    # jieba 分词 + 去重保序
+    tokens = [t for t in jieba.cut_for_search(q) if t.strip()]
+    seen = set()
+    uniq_tokens = []
+    for t in tokens:
+        if t not in seen:
+            seen.add(t)
+            uniq_tokens.append(t)
+
+    match_expr = _build_match_expr(uniq_tokens)
     if not match_expr:
         return PaginatedResponse[SearchResult](items=[], total=0, page=page, page_size=page_size)
 
@@ -116,7 +175,7 @@ async def search(
         SearchResult(
             aweme_id=r["aweme_id"],
             title=r["title"] or "",
-            snippet=r["snippet"] or "",
+            snippet=_escape_snippet(r["snippet"] or ""),
             creator_hash=r["creator_hash"] or "",
             nickname=r["nickname"] or "",
             score=float(r["rank"]) if r["rank"] is not None else 0.0,

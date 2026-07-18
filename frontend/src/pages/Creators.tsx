@@ -23,7 +23,7 @@ import {
   LoaderCircle,
   TriangleAlert,
 } from "lucide-react"
-import { apiClient } from "@/lib/api"
+import { apiClient, QUERY_STALE_TIME, CRAWL_STATUS_GC_TIME } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { formatCount } from "@/lib/utils"
@@ -200,6 +200,7 @@ function AddCreatorBar() {
       const data = query.state.data
       return data?.status === "running" ? 3000 : false
     },
+    gcTime: CRAWL_STATUS_GC_TIME,
   })
 
   const task = statusQuery.data
@@ -322,6 +323,7 @@ export function Creators() {
       })
       return res.data
     },
+    staleTime: QUERY_STALE_TIME.creators,
   })
 
   const data = query.data

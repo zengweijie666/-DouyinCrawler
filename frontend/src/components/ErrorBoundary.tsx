@@ -9,7 +9,8 @@
  *   - 遵循 impeccable 约束:纯色卡片,无渐变文字/玻璃态/侧条纹
  */
 import { Component, type ErrorInfo, type ReactNode } from "react"
-import { AlertCircle, RotateCcw } from "lucide-react"
+import { Link } from "react-router-dom"
+import { AlertCircle, Home, RotateCcw } from "lucide-react"
 
 interface Props {
   children: ReactNode
@@ -63,14 +64,23 @@ export class ErrorBoundary extends Component<Props, State> {
           <pre className="max-h-32 overflow-auto rounded bg-muted p-3 text-left text-xs text-muted-foreground">
             {message}
           </pre>
-          <button
-            type="button"
-            onClick={this.handleRetry}
-            className="inline-flex items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <RotateCcw className="size-4" aria-hidden="true" />
-            重试
-          </button>
+          <div className="flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={this.handleRetry}
+              className="inline-flex items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <RotateCcw className="size-4" aria-hidden="true" />
+              重试
+            </button>
+            <Link
+              to="/"
+              className="inline-flex items-center justify-center gap-2 rounded-md border border-input bg-background px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Home className="size-4" aria-hidden="true" />
+              返回首页
+            </Link>
+          </div>
         </div>
       </div>
     )

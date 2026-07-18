@@ -206,7 +206,7 @@ async def delete_category(id: int):
 
 @router.post("/videos/{aweme_id}/categories")
 async def assign_video_categories(aweme_id: str, body: VideoCategoryAssign):
-    """视频归类: 批量 INSERT OR REPLACE 到 aweme_category。
+    """视频归类: 覆盖式写入 aweme_category(先删旧关联再批量 INSERT)。
     Args:
         aweme_id: 视频 ID
         body: VideoCategoryAssign(category_ids)
@@ -214,12 +214,14 @@ async def assign_video_categories(aweme_id: str, body: VideoCategoryAssign):
         dict: {"ok": true}
     Raises:
         HTTPException 400: aweme_id 格式非法
-    核心逻辑: 直接覆盖式写入(不删旧关联, 由前端传完整列表;
-             如需替换语义, 前端可先调 DELETE 再 POST)。
+    核心逻辑: 覆盖语义 - DELETE 旧关联后批量 INSERT 新关联,
+             DELETE + INSERT 在同一 commit 内, 保证原子性。
     """
     validate_aweme_id(aweme_id)
     db = await get_db()
     async with db_lock():
+        # 先删除旧关联(覆盖式语义)
+        await db.execute("DELETE FROM aweme_category WHERE aweme_id = ?", (aweme_id,))
         for cid in body.category_ids:
             await db.execute(
                 "INSERT OR REPLACE INTO aweme_category(aweme_id, category_id) VALUES(?, ?)",
@@ -261,7 +263,7 @@ async def get_video_categories(aweme_id: str):
 
 @router.post("/categories/{id}/auto-classify", response_model=List[AutoClassifyResult])
 async def auto_classify(id: int, confirm: bool = False):
-    """按关键词自动归类: 扫描所有视频的 title + script content, 返回匹配建议。
+    """按关键词自动归类: 分页扫描所有视频的 title + script content, 返回匹配建议。
     Args:
         id: 分类 ID
         confirm: true 时直接批量落库(INSERT OR REPLACE), false 仅返回建议
@@ -269,8 +271,8 @@ async def auto_classify(id: int, confirm: bool = False):
         List[AutoClassifyResult]: [{aweme_id, title, matched_keyword}]
     核心逻辑:
         - 读取分类 keywords(逗号分隔)
-        - 查所有视频 title + script.content
-        - 简单 in 匹配(子串包含)
+        - 分页扫描视频 title + script.content(PAGE_SIZE=500, 避免一次性加载大量数据)
+        - 简单 in 匹配(子串包含), 一个视频只记录第一个匹配的关键词
         - confirm=true 时批量 INSERT OR REPLACE 到 aweme_category
     """
     db = await get_db()
@@ -281,33 +283,43 @@ async def auto_classify(id: int, confirm: bool = False):
     if not keywords:
         return []
 
-    # 查所有视频 title + script content
-    cursor = await db.execute(
-        """
-        SELECT a.aweme_id, a.title, s.content
-        FROM aweme a
-        LEFT JOIN script s ON s.aweme_id = a.aweme_id
-        """
-    )
-    rows = await cursor.fetchall()
-
+    # 分页扫描视频 title + script content, 避免一次性 fetchall 大量数据导致内存压力
+    PAGE_SIZE = 500
+    offset = 0
     suggestions: List[AutoClassifyResult] = []
     matched_aweme_ids: List[str] = []
-    for r in rows:
-        title = r["title"] or ""
-        content = r["content"] or ""
-        haystack = title + "\n" + content
-        for kw in keywords:
-            if kw in haystack:
-                suggestions.append(
-                    AutoClassifyResult(
-                        aweme_id=r["aweme_id"],
-                        title=title,
-                        matched_keyword=kw,
+    while True:
+        cursor = await db.execute(
+            """
+            SELECT a.aweme_id, a.title, s.content
+            FROM aweme a
+            LEFT JOIN script s ON s.aweme_id = a.aweme_id
+            ORDER BY a.aweme_id
+            LIMIT ? OFFSET ?
+            """,
+            (PAGE_SIZE, offset),
+        )
+        rows = await cursor.fetchall()
+        if not rows:
+            break
+        for r in rows:
+            title = r["title"] or ""
+            content = r["content"] or ""
+            haystack = title + "\n" + content
+            for kw in keywords:
+                if kw in haystack:
+                    suggestions.append(
+                        AutoClassifyResult(
+                            aweme_id=r["aweme_id"],
+                            title=title,
+                            matched_keyword=kw,
+                        )
                     )
-                )
-                matched_aweme_ids.append(r["aweme_id"])
-                break  # 一个视频只记录第一个匹配的关键词
+                    matched_aweme_ids.append(r["aweme_id"])
+                    break  # 一个视频只记录第一个匹配的关键词
+        offset += PAGE_SIZE
+        if len(rows) < PAGE_SIZE:
+            break
 
     # confirm=true 直接落库
     if confirm and matched_aweme_ids:

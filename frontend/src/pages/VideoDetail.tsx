@@ -35,7 +35,7 @@ import {
   Star,
   X,
 } from "lucide-react"
-import { apiClient } from "@/lib/api"
+import { apiClient, QUERY_STALE_TIME } from "@/lib/api"
 import type { Category, VideoDetail as VideoDetailType } from "@/lib/types"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -278,6 +278,7 @@ export function VideoDetail() {
       return res.data
     },
     enabled: !!id,
+    staleTime: QUERY_STALE_TIME.videoDetail,
   })
 
   // 视频已选分类（带颜色，用于展示）

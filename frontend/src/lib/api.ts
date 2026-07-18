@@ -49,9 +49,22 @@ apiClient.interceptors.response.use(
   },
 )
 
+/** 查询缓存时间分级配置 */
+export const QUERY_STALE_TIME = {
+  stats: 5 * 60 * 1000, // 5 分钟(概览统计低频变更)
+  creators: 5 * 60 * 1000, // 5 分钟(博主列表)
+  categories: 10 * 60 * 1000, // 10 分钟(分类列表极少变更)
+  videoDetail: 60 * 1000, // 1 分钟(视频详情)
+  videoList: 30 * 1000, // 30 秒(视频列表,默认值)
+} as const
+
+/** crawl-status 轮询 query 的 GC 时间(较短,切走后快速释放) */
+export const CRAWL_STATUS_GC_TIME = 30 * 1000
+
 /**
  * 创建并导出 TanStack Query 客户端。
- * - staleTime 30s：避免短时间重复请求
+ * - staleTime 30s：避免短时间重复请求(视频列表默认值)
+ * - gcTime 5 分钟：未被观察的缓存保留时长
  * - retry 1：失败重试一次
  * - refetchOnWindowFocus false：工具型应用，切窗不主动刷新
  */
@@ -59,6 +72,7 @@ export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 30 * 1000,
+      gcTime: 5 * 60 * 1000,
       retry: 1,
       refetchOnWindowFocus: false,
     },

@@ -10,7 +10,7 @@
  *   - 加载/错误/空态均不崩溃
  */
 import { useQuery } from "@tanstack/react-query"
-import { apiClient } from "@/lib/api"
+import { apiClient, QUERY_STALE_TIME } from "@/lib/api"
 import { VideoCard } from "@/components/VideoCard"
 import { formatCount, formatDuration } from "@/lib/utils"
 import type { Stats, VideoBrief } from "@/lib/types"
@@ -69,6 +69,7 @@ export function Overview() {
       const res = await apiClient.get<Stats>("/stats")
       return res.data
     },
+    staleTime: QUERY_STALE_TIME.stats,
   })
 
   const recentQuery = useQuery({

@@ -145,4 +145,11 @@ async def init_db(db) -> None:
         db: aiosqlite.Connection
     """
     await db.executescript(SCHEMA_SQL)
+    # Task7 新增索引: 加速按时间排序与增量更新查询
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_aweme_last_modify_ts ON aweme(last_modify_ts)"
+    )
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_favorite_created_ts ON favorite(created_ts)"
+    )
     await db.commit()

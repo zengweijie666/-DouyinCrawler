@@ -15,7 +15,7 @@
 import { useMemo, useState, type FormEvent } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Pencil, Plus, Sparkles, Trash2, X } from "lucide-react"
-import { apiClient } from "@/lib/api"
+import { apiClient, QUERY_STALE_TIME } from "@/lib/api"
 import type { AutoClassifySuggestion, Category } from "@/lib/types"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -684,6 +684,7 @@ export function Categories() {
   const { data: categories = [], isLoading, error } = useQuery({
     queryKey: CATEGORIES_KEY,
     queryFn: fetchCategories,
+    staleTime: QUERY_STALE_TIME.categories,
   })
 
   // 创建分类

@@ -16,7 +16,7 @@ import os
 from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 
 from backend.db import get_db
 from backend.routers._common import (
@@ -32,28 +32,32 @@ router = APIRouter()
 
 def _build_where(
     creator_hash: Optional[str],
-    category_id: Optional[int],
+    category_id: Optional[List[int]],
     favorite: Optional[bool],
     q: Optional[str],
 ):
     """构造 videos 列表的 WHERE 子句与参数。
     Args:
         creator_hash: 博主哈希(可选)
-        category_id: 分类 ID(可选, 触发 JOIN aweme_category)
+        category_id: 分类 ID 列表(可选, 支持多选; 非空时用子查询过滤)
         favorite: 是否仅看收藏(可选)
         q: 标题模糊查询(可选)
     Returns:
         Tuple[str, list]: (where_sql, params)
-    核心逻辑: 拼接 AND 条件, 参数用 ? 占位防注入。
+    核心逻辑: 拼接 AND 条件, 参数用 ? 占位防注入;
+              category_id 用子查询(IN)避免 JOIN 导致 count 重复计算。
     """
     clauses = []
     params = []
     if creator_hash:
         clauses.append("a.creator_hash = ?")
         params.append(creator_hash)
-    if category_id is not None:
-        clauses.append("ac.category_id = ?")
-        params.append(category_id)
+    if category_id:  # 非空列表
+        placeholders = ",".join("?" * len(category_id))
+        clauses.append(
+            f"a.aweme_id IN (SELECT aweme_id FROM aweme_category WHERE category_id IN ({placeholders}))"
+        )
+        params.extend(category_id)
     if favorite:
         clauses.append("f.aweme_id IS NOT NULL")
     if q:
@@ -68,7 +72,7 @@ async def list_videos(
     page: int = Query(1, ge=1, description="页码(1-based)"),
     page_size: int = Query(20, ge=1, le=100, description="每页条数"),
     creator_hash: Optional[str] = Query(None, description="博主哈希筛选"),
-    category_id: Optional[int] = Query(None, description="分类 ID 筛选"),
+    category_id: Optional[List[int]] = Query(None, description="按分类筛选(支持多选)"),
     favorite: Optional[bool] = Query(None, description="仅看收藏"),
     q: Optional[str] = Query(None, description="标题模糊搜索"),
     sort: str = Query("latest", description="排序: latest|popular|chars"),
@@ -78,7 +82,7 @@ async def list_videos(
         page: 页码
         page_size: 每页条数
         creator_hash: 博主哈希筛选
-        category_id: 分类筛选(触发 JOIN aweme_category)
+        category_id: 分类筛选(支持多选, 通过子查询 IN 过滤)
         favorite: true 时仅返回已收藏
         q: 标题模糊搜索
         sort: latest(create_time DESC) / popular(liked_count CAST INT DESC) / chars(script.char_count DESC)
@@ -86,7 +90,8 @@ async def list_videos(
         PaginatedResponse[VideoBrief]
     核心逻辑:
         - 按 sort 构造 ORDER BY
-        - LEFT JOIN script/favorite/aweme_category 满足筛选与标志位
+        - LEFT JOIN script/favorite 满足筛选与标志位
+        - category_id 多选用子查询, 避免 JOIN 导致 count 重复
         - has_video 用批量扫描集合判断
     """
     db = await get_db()
@@ -100,10 +105,8 @@ async def list_videos(
     else:
         order_sql = "ORDER BY a.create_time DESC"
 
-    # category_id 筛选需要 JOIN aweme_category; 否则不强制 JOIN(避免过滤掉未分类的)
-    join_cat = "LEFT JOIN aweme_category ac ON ac.aweme_id = a.aweme_id" if category_id is not None else ""
-
     offset = (page - 1) * page_size
+    # category_id 多选用子查询过滤, 无需 JOIN aweme_category
     sql = f"""
         SELECT a.aweme_id, a.title, a.cover_url, a.creator_hash, a.nickname,
                a.liked_count, a.create_time,
@@ -112,26 +115,10 @@ async def list_videos(
         FROM aweme a
         LEFT JOIN script s ON s.aweme_id = a.aweme_id
         LEFT JOIN favorite f ON f.aweme_id = a.aweme_id
-        {join_cat}
         {where_sql}
         {order_sql}
         LIMIT ? OFFSET ?
     """
-    # 注意: 当 category_id 筛选时, 可能因 JOIN 产生重复行(一个视频多个分类), 用 DISTINCT aweme_id 去重
-    if category_id is not None:
-        sql = f"""
-            SELECT DISTINCT a.aweme_id, a.title, a.cover_url, a.creator_hash, a.nickname,
-                   a.liked_count, a.create_time,
-                   CASE WHEN s.aweme_id IS NOT NULL THEN 1 ELSE 0 END AS has_script,
-                   CASE WHEN f.aweme_id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite
-            FROM aweme a
-            LEFT JOIN script s ON s.aweme_id = a.aweme_id
-            LEFT JOIN favorite f ON f.aweme_id = a.aweme_id
-            INNER JOIN aweme_category ac ON ac.aweme_id = a.aweme_id
-            {where_sql.replace("ac.category_id = ?", "ac.category_id = ?")}
-            {order_sql}
-            LIMIT ? OFFSET ?
-        """
     cursor = await db.execute(sql, (*params, page_size, offset))
     rows = await cursor.fetchall()
 
@@ -140,22 +127,12 @@ async def list_videos(
     has_video_set = scan_existing_video_aweme_ids(aweme_ids)
     items: List[VideoBrief] = [row_to_video_brief(r, has_video_set) for r in rows]
 
-    # 总数(用同样 WHERE 条件, 但不加 LIMIT/OFFSET; category_id 时用 INNER JOIN)
-    if category_id is not None:
-        count_sql = f"""
-            SELECT COUNT(*) AS c FROM (
-                SELECT DISTINCT a.aweme_id FROM aweme a
-                INNER JOIN aweme_category ac ON ac.aweme_id = a.aweme_id
-                LEFT JOIN favorite f ON f.aweme_id = a.aweme_id
-                {where_sql}
-            )
-        """
-    else:
-        count_sql = f"""
-            SELECT COUNT(*) AS c FROM aweme a
-            LEFT JOIN favorite f ON f.aweme_id = a.aweme_id
-            {where_sql}
-        """
+    # 总数(用同样 WHERE 条件, 但不加 LIMIT/OFFSET; 子查询已去重, 无需 DISTINCT)
+    count_sql = f"""
+        SELECT COUNT(*) AS c FROM aweme a
+        LEFT JOIN favorite f ON f.aweme_id = a.aweme_id
+        {where_sql}
+    """
     cur_total = await db.execute(count_sql, params)
     row_total = await cur_total.fetchone()
     total = row_total["c"] if row_total else 0
@@ -232,6 +209,32 @@ async def get_video(aweme_id: str):
     )
 
 
+async def _iter_file_range(path: str, start: int, end: int, chunk_size: int = 1024 * 1024):
+    """异步生成器:分块读取文件指定字节范围。
+    Args:
+        path: 文件路径
+        start: 起始字节偏移(含)
+        end: 结束字节偏移(含)
+        chunk_size: 每块大小(默认 1MB)
+    Yields:
+        bytes: 文件字节块
+    核心逻辑:
+        - 打开文件 seek 到 start
+        - 循环读取 chunk_size 字节直到读完 (end-start+1) 字节
+        - 每块 yield,避免一次性 read 大 chunk 占内存
+    """
+    remaining = end - start + 1
+    with open(path, "rb") as f:
+        f.seek(start)
+        while remaining > 0:
+            to_read = min(chunk_size, remaining)
+            data = f.read(to_read)
+            if not data:
+                break
+            yield data
+            remaining -= len(data)
+
+
 @router.get("/videos/{aweme_id}/stream")
 async def stream_video(aweme_id: str, request: Request):
     """视频流播放,支持 HTTP Range 请求(206 Partial Content)。
@@ -239,15 +242,16 @@ async def stream_video(aweme_id: str, request: Request):
         aweme_id: 视频 ID
         request: FastAPI Request(读取 Range 头)
     Returns:
-        Response: 200 完整文件 / 206 部分内容
+        StreamingResponse: 200 完整文件分块 / 206 部分内容分块
     Raises:
         HTTPException 400: aweme_id 格式非法
         HTTPException 404: 本地视频文件不存在
     核心逻辑:
         - validate_aweme_id 校验路径参数
-        - 无 Range 头: 返回 200 + 完整文件字节
-        - 有 Range 头: 解析 bytes=start-end, 返回 206 + Content-Range + 对应字节范围
+        - 无 Range 头: StreamingResponse 全文件分块(0 ~ file_size-1)
+        - 有 Range 头: 解析 bytes=start-end, 返回 206 + Content-Range + 对应字节范围分块
         - end 为空时取文件末尾
+        - 416 错误保持原 Response 返回
     """
     validate_aweme_id(aweme_id)
     path = get_video_path(aweme_id)
@@ -258,11 +262,9 @@ async def stream_video(aweme_id: str, request: Request):
     range_header = request.headers.get("range")
 
     if not range_header:
-        # 无 Range 头: 返回完整文件
-        with open(path, "rb") as f:
-            content = f.read()
-        return Response(
-            content=content,
+        # 无 Range 头: StreamingResponse 全文件分块
+        return StreamingResponse(
+            _iter_file_range(path, 0, file_size - 1),
             media_type="video/mp4",
             headers={
                 "Accept-Ranges": "bytes",
@@ -295,14 +297,10 @@ async def stream_video(aweme_id: str, request: Request):
             headers={"Content-Range": f"bytes */{file_size}"},
         )
 
-    # 读取指定字节范围
+    # 读取指定字节范围(分块)
     chunk_size = end - start + 1
-    with open(path, "rb") as f:
-        f.seek(start)
-        content = f.read(chunk_size)
-
-    return Response(
-        content=content,
+    return StreamingResponse(
+        _iter_file_range(path, start, end),
         status_code=206,
         media_type="video/mp4",
         headers={
