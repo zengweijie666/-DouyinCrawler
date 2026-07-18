@@ -15,6 +15,7 @@ import {
   Routes,
 } from "react-router-dom"
 import { AppShell } from "@/components/AppShell"
+import { ErrorBoundary } from "@/components/ErrorBoundary"
 import { queryClient } from "@/lib/api"
 import Overview from "@/pages/Overview"
 import Creators from "@/pages/Creators"
@@ -25,23 +26,25 @@ import Categories from "@/pages/Categories"
 
 function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <Routes>
-          {/* AppShell 作为布局路由，所有页面共用骨架 */}
-          <Route element={<AppShell />}>
-            <Route index element={<Overview />} />
-            <Route path="creators" element={<Creators />} />
-            <Route path="creators/:id" element={<CreatorDetail />} />
-            <Route path="videos" element={<Videos />} />
-            <Route path="videos/:id" element={<VideoDetail />} />
-            <Route path="categories" element={<Categories />} />
-            {/* 兜底：未匹配路由回概览 */}
-            <Route path="*" element={<Overview />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
-    </QueryClientProvider>
+    <ErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <BrowserRouter>
+          <Routes>
+            {/* AppShell 作为布局路由，所有页面共用骨架 */}
+            <Route element={<AppShell />}>
+              <Route index element={<Overview />} />
+              <Route path="creators" element={<Creators />} />
+              <Route path="creators/:id" element={<CreatorDetail />} />
+              <Route path="videos" element={<Videos />} />
+              <Route path="videos/:id" element={<VideoDetail />} />
+              <Route path="categories" element={<Categories />} />
+              {/* 兜底：未匹配路由回概览 */}
+              <Route path="*" element={<Overview />} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+      </QueryClientProvider>
+    </ErrorBoundary>
   )
 }
 

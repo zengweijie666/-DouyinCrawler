@@ -12,9 +12,11 @@
 - 静态文件挂载用于前端访问 /media/{aweme_id}/video.mp4 与 /scripts/{aweme_id}_script.txt
 - routers 在 Task 3 注册, 此处预留位置
 """
+import hashlib
 import logging
 import os
 import sys
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -73,10 +75,14 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS: 本地开发允许所有源
+# CORS: 白名单限制允许的源
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -87,17 +93,16 @@ app.add_middleware(
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     """全局未捕获异常处理。
-    Args:
-        request: FastAPI Request
-        exc: 抛出的异常实例
     Returns:
-        JSONResponse: status_code=500, body 含错误信息
-    核心逻辑: 记录 ERROR 日志, 返回统一 JSON 结构, 避免堆栈泄漏到前端。
+        JSONResponse: status_code=500, body 含 detail 与 trace_id(不泄露内部错误)
+    核心逻辑: 记录 ERROR 日志含完整堆栈, 返回 trace_id 供排查, 不返回 error 字段。
     """
-    logger.exception("未捕获异常 path=%s: %s", request.url.path, exc)
+    # 生成 trace_id: 路径+时间戳 hash, 用于日志关联
+    trace_id = hashlib.sha1(f"{request.url.path}:{time.time()}".encode()).hexdigest()[:12]
+    logger.exception("未捕获异常 path=%s trace_id=%s: %s", request.url.path, trace_id, exc)
     return JSONResponse(
         status_code=500,
-        content={"detail": "内部服务器错误", "error": str(exc)},
+        content={"detail": "内部服务器错误", "trace_id": trace_id},
     )
 
 
@@ -163,16 +168,10 @@ if os.path.isdir(_ASSETS_DIR):
 
 @app.get("/{full_path:path}")
 async def spa_fallback(full_path: str):
-    """SPA 回退路由。
-    Args:
-        full_path: 请求路径(不含前导 /)
-    Returns:
-        FileResponse: dist 中对应静态文件或 index.html(SPA 回退)
-    核心逻辑:
-        - /api/* 未匹配的返回 404 JSON(避免 API 路径被 SPA 吞掉)
-        - dist 中存在对应文件则返回该文件(favicon/vite.svg 等)
-        - 其余返回 index.html(前端路由处理)
-    """
+    """SPA 回退路由。"""
+    # 静态文件前缀: 已由 StaticFiles 挂载处理, 不存在的路径直接 404, 不回退到 index.html
+    if full_path.startswith(("media/", "scripts/", "assets/")):
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
     # API 路径未匹配,返回 JSON 404
     if full_path.startswith("api/"):
         return JSONResponse(status_code=404, content={"detail": "Not Found"})

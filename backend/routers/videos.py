@@ -7,18 +7,24 @@
 路由前缀由 app.include_router(prefix="/api") 注入, 此处路径不含 /api。
 - GET /videos                 视频列表(分页+筛选+排序)
 - GET /videos/{aweme_id}      视频详情(含口播稿与分类)
-- GET /videos/{aweme_id}/stream  视频流(FileResponse, 支持 Range)
+- GET /videos/{aweme_id}/stream  视频流(支持 HTTP Range 请求, 206 Partial Content)
 
 筛选: creator_hash / category_id / favorite / q(标题 LIKE)
 排序: latest(create_time DESC) / popular(liked_count CAST INT DESC) / chars(script.char_count DESC)
 """
+import os
 from typing import List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import Response
 
 from backend.db import get_db
-from backend.routers._common import get_video_path, row_to_video_brief, scan_existing_video_aweme_ids
+from backend.routers._common import (
+    get_video_path,
+    row_to_video_brief,
+    scan_existing_video_aweme_ids,
+    validate_aweme_id,
+)
 from backend.schemas import PaginatedResponse, VideoBrief, VideoDetail
 
 router = APIRouter()
@@ -165,13 +171,16 @@ async def get_video(aweme_id: str):
     Returns:
         VideoDetail
     Raises:
+        HTTPException 400: aweme_id 格式非法
         HTTPException 404: 视频不存在
     核心逻辑:
+        - validate_aweme_id 校验路径参数
         - LEFT JOIN script 取 content
         - LEFT JOIN favorite 判断 is_favorite
         - 子查询聚合 categories 名称(GROUP_CONCAT)
         - has_video 单点检查(详情页只查一次)
     """
+    validate_aweme_id(aweme_id)
     db = await get_db()
     cursor = await db.execute(
         """
@@ -224,19 +233,81 @@ async def get_video(aweme_id: str):
 
 
 @router.get("/videos/{aweme_id}/stream")
-async def stream_video(aweme_id: str):
-    """视频流播放(FileResponse, 内置支持 Range 请求)。
+async def stream_video(aweme_id: str, request: Request):
+    """视频流播放,支持 HTTP Range 请求(206 Partial Content)。
     Args:
         aweme_id: 视频 ID
+        request: FastAPI Request(读取 Range 头)
     Returns:
-        FileResponse: video/mp4
+        Response: 200 完整文件 / 206 部分内容
     Raises:
+        HTTPException 400: aweme_id 格式非法
         HTTPException 404: 本地视频文件不存在
     核心逻辑:
-        - 路径 = {SAVE_DATA_PATH}/media/{aweme_id}/video.mp4
-        - FileResponse 自动处理 Range / 206 Partial Content
+        - validate_aweme_id 校验路径参数
+        - 无 Range 头: 返回 200 + 完整文件字节
+        - 有 Range 头: 解析 bytes=start-end, 返回 206 + Content-Range + 对应字节范围
+        - end 为空时取文件末尾
     """
+    validate_aweme_id(aweme_id)
     path = get_video_path(aweme_id)
-    if not path or not __import__("os").path.exists(path):
+    if not path or not os.path.exists(path):
         raise HTTPException(status_code=404, detail="视频文件不存在")
-    return FileResponse(path, media_type="video/mp4", filename=f"{aweme_id}.mp4")
+
+    file_size = os.path.getsize(path)
+    range_header = request.headers.get("range")
+
+    if not range_header:
+        # 无 Range 头: 返回完整文件
+        with open(path, "rb") as f:
+            content = f.read()
+        return Response(
+            content=content,
+            media_type="video/mp4",
+            headers={
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(file_size),
+            },
+        )
+
+    # 解析 Range: bytes=start-end
+    try:
+        range_spec = range_header.strip().lower()
+        if not range_spec.startswith("bytes="):
+            raise ValueError("无效的 Range 头")
+        range_val = range_spec[6:]
+        if "-" not in range_val:
+            raise ValueError("无效的 Range 格式")
+        start_str, end_str = range_val.split("-", 1)
+        start = int(start_str) if start_str else 0
+        end = int(end_str) if end_str else file_size - 1
+        if start < 0 or start >= file_size:
+            raise ValueError("Range 起始位置越界")
+        if end >= file_size:
+            end = file_size - 1
+        if end < start:
+            raise ValueError("Range end < start")
+    except ValueError:
+        return Response(
+            content=b"",
+            status_code=416,
+            media_type="video/mp4",
+            headers={"Content-Range": f"bytes */{file_size}"},
+        )
+
+    # 读取指定字节范围
+    chunk_size = end - start + 1
+    with open(path, "rb") as f:
+        f.seek(start)
+        content = f.read(chunk_size)
+
+    return Response(
+        content=content,
+        status_code=206,
+        media_type="video/mp4",
+        headers={
+            "Accept-Ranges": "bytes",
+            "Content-Range": f"bytes {start}-{end}/{file_size}",
+            "Content-Length": str(chunk_size),
+        },
+    )

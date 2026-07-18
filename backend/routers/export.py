@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from backend.db import get_db
-from backend.routers._common import get_media_dir  # noqa: F401 (保留复用入口)
+from backend.routers._common import get_media_dir, validate_aweme_id  # noqa: F401 (保留复用入口)
 from backend.routers.videos import _build_where
 
 router = APIRouter()
@@ -42,12 +42,15 @@ async def export_script(aweme_id: str):
     Returns:
         PlainTextResponse: text/plain, Content-Disposition 触发下载
     Raises:
+        HTTPException 400: aweme_id 格式非法
         HTTPException 404: DB 与本地文件均无口播稿
     核心逻辑:
+        - validate_aweme_id 校验路径参数
         - 优先从 script 表取 content
         - 回退读 data/scripts/{aweme_id}_script.txt
         - 设置 Content-Disposition: attachment
     """
+    validate_aweme_id(aweme_id)
     db = await get_db()
     content: Optional[str] = None
     # 1) 优先 DB

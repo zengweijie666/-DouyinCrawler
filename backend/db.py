@@ -40,6 +40,7 @@ async def get_db() -> aiosqlite.Connection:
         - 双重检查锁避免重复创建
         - 设置 row_factory=aiosqlite.Row, 支持按列名取值(row["aweme_id"])
         - 调用 init_db 确保表/触发器/索引存在(若已存在则幂等)
+        - 启用 WAL 模式 + busy_timeout, 避免抓取进程写与后端读的锁冲突
     """
     global _db_conn
     if _db_conn is None:
@@ -50,6 +51,11 @@ async def get_db() -> aiosqlite.Connection:
                 _db_conn = await aiosqlite.connect(DB_PATH)
                 _db_conn.row_factory = aiosqlite.Row
                 await init_db(_db_conn)
+                # 启用 WAL 模式 + busy_timeout, 避免并发读写锁库
+                await _db_conn.execute("PRAGMA journal_mode=WAL")
+                await _db_conn.execute("PRAGMA busy_timeout=5000")
+                await _db_conn.execute("PRAGMA synchronous=NORMAL")
+                await _db_conn.execute("PRAGMA foreign_keys=ON")
     return _db_conn
 
 

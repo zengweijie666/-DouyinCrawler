@@ -24,6 +24,7 @@ import asyncio
 import json
 import logging
 import os
+import subprocess
 import sys
 import time
 import uuid
@@ -74,23 +75,26 @@ class CrawlManager:
         logger.info("CrawlManager 初始化完成, 历史任务数: %d", len(self._tasks))
 
     async def start_crawl(self, url: str) -> dict:
-        """启动一个抓取任务(子进程方式)。
+        """启动一个抓取任务(子进程方式, 日志重定向 / 30min 超时 / watcher 异步监控)。
 
         Args:
             url: 抖音博主主页链接或 sec_user_id
         Returns:
-            dict: 任务元数据(task_id/url/sec_user_id/status/started_at/baseline_count/pid 等)
+            dict: 任务元数据(task_id/url/sec_user_id/status/started_at/baseline_count/
+                  pid/log_path/error 等)
         Raises:
             RuntimeError: 已有抓取任务运行中(并发限制)
-            ValueError: 无法解析博主链接(无 sec_user_id)
+            ValueError: 无法解析博主链接(无 sec_user_id 或格式非法)
         核心逻辑:
             1. 并发校验: is_running() 为 True 抛 RuntimeError
             2. URL 解析: parse_creator_info_from_url(url) 提取 sec_user_id, 失败抛 ValueError
             3. 基线记录: SELECT COUNT(*) FROM aweme 作为 baseline_count
-            4. 启动子进程: asyncio.create_subprocess_exec(sys.executable, "main.py",
-               cwd=项目根, env=os.environ.copy() + CRAWLER_TYPE=creator + DY_CREATOR_ID_LIST=url)
-            5. 生成 task_id(uuid4), 存元数据到 _tasks 与 _processes, 持久化 JSON
-            6. 返回 task 副本
+            4. 提前生成 task_id, 创建子进程日志文件(logs/crawl_<task_id>.log)
+            5. 启动子进程: asyncio.create_subprocess_exec(sys.executable, "main.py",
+               cwd=项目根, env=..., stdout=log_file, stderr=subprocess.STDOUT)
+            6. 存元数据到 _tasks 与 _processes, 持久化 JSON
+            7. 启动 watcher task 异步监控(30min 超时 → terminate → kill)
+            8. 返回 task 副本
         """
         # 1. 并发校验
         if self.is_running():
@@ -123,7 +127,15 @@ class CrawlManager:
             url, sec_user_id, baseline_count,
         )
 
-        # 4. 启动子进程(继承当前环境变量, 仅覆盖 CRAWLER_TYPE 与 DY_CREATOR_ID_LIST)
+        # 4. 提前生成 task_id, 创建子进程日志文件(二进制追加, 无缓冲, 便于实时 tail)
+        task_id = str(uuid.uuid4())
+        log_dir = os.path.join(_PROJECT_ROOT, "logs")
+        os.makedirs(log_dir, exist_ok=True)
+        log_path = os.path.join(log_dir, f"crawl_{task_id}.log")
+        log_file = open(log_path, "ab", buffering=0)
+
+        # 5. 启动子进程: stdout/stderr 重定向到日志文件(继承当前环境变量,
+        #    仅覆盖 CRAWLER_TYPE=creator 与 DY_CREATOR_ID_LIST=url)
         env = os.environ.copy()
         env["CRAWLER_TYPE"] = "creator"
         env["DY_CREATOR_ID_LIST"] = url
@@ -131,11 +143,12 @@ class CrawlManager:
             sys.executable, "main.py",
             cwd=_PROJECT_ROOT,
             env=env,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
         )
-        logger.info("子进程已启动 pid=%s url=%r", proc.pid, url)
+        logger.info("子进程已启动 pid=%s url=%r log=%s", proc.pid, url, log_path)
 
-        # 5. 生成 task_id 与元数据
-        task_id = str(uuid.uuid4())
+        # 6. 存元数据(含 log_path 便于前端读取日志)
         task = {
             "task_id": task_id,
             "url": url,
@@ -146,13 +159,67 @@ class CrawlManager:
             "baseline_count": baseline_count,
             "pid": proc.pid,
             "error": None,
+            "log_path": log_path,
         }
         self._processes[task_id] = proc
         self._tasks[task_id] = task
         await self._save_tasks()
 
+        # 7. 启动 watcher task 异步监控(30min 超时保护 + 句柄清理)
+        asyncio.create_task(self._watcher(task_id, proc, timeout=1800))
+
         # 返回副本(避免外部修改内部状态)
         return dict(task)
+
+    async def _watcher(self, task_id: str, proc: asyncio.subprocess.Process, timeout: int = 1800) -> None:
+        """子进程监控器: 等待结束 / 超时终止 / 清理句柄。
+
+        Args:
+            task_id: 任务 ID
+            proc: 子进程句柄(asyncio.subprocess.Process)
+            timeout: 超时秒数, 默认 1800(=30min)
+        核心逻辑:
+            - await proc.wait() 带 timeout, 超时则 terminate(等 1s)→kill 兜底
+            - 同步状态到 _tasks 并持久化(running→done/failed)
+            - finally 清理 _processes 中的句柄, 避免内存增长
+        """
+        task = self._tasks.get(task_id)
+        if task is None:
+            return
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            # 超时: 先 terminate, 等 1s, 仍不退出则 kill
+            logger.warning("子进程超时 task_id=%s, 尝试 terminate", task_id)
+            try:
+                proc.terminate()
+                await asyncio.sleep(1)
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+            except Exception as e:
+                logger.error("终止子进程失败 task_id=%s: %s", task_id, e)
+            if task["status"] == "running":
+                task["status"] = "failed"
+                task["finished_at"] = time.time()
+                task["error"] = f"子进程超时({timeout // 60}min)"
+                await self._save_tasks()
+                logger.warning("任务超时失败 task_id=%s", task_id)
+        else:
+            # 正常结束: 同步状态(get_status 也会处理, 这里是兜底)
+            rc = proc.returncode
+            if task["status"] == "running":
+                if rc == 0:
+                    task["status"] = "done"
+                else:
+                    task["status"] = "failed"
+                    task["error"] = f"子进程退出码: {rc}"
+                task["finished_at"] = time.time()
+                await self._save_tasks()
+                logger.info("任务结束 task_id=%s status=%s rc=%s", task_id, task["status"], rc)
+        finally:
+            # 清理进程句柄(避免 _processes 字典长期增长)
+            self._processes.pop(task_id, None)
 
     async def get_status(self, task_id: str) -> dict:
         """查询任务状态与已抓取视频数。

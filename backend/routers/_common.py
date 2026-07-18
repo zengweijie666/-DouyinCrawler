@@ -12,8 +12,11 @@
 用集合做 O(1) 存在性判断。
 """
 import os
+import re
 import sys
 from typing import Iterable, Set
+
+from fastapi import HTTPException
 
 from backend.schemas import VideoBrief
 
@@ -100,3 +103,19 @@ def row_to_video_brief(row, has_video_set: Set[str]) -> VideoBrief:
         has_video=aweme_id in has_video_set,
         is_favorite=is_favorite,
     )
+
+
+# aweme_id 合法格式: 纯数字 6-25 位(抖音 aweme_id 均为纯数字)
+_AWEME_ID_PATTERN = re.compile(r"^\d{6,25}$")
+
+
+def validate_aweme_id(aweme_id: str) -> None:
+    """校验 aweme_id 路径参数格式,防路径穿越。
+    Args:
+        aweme_id: 视频 ID 路径参数
+    Raises:
+        HTTPException(400): aweme_id 格式非法(非纯数字或长度不符)
+    核心逻辑: 用正则 ^\d{6,25}$ 校验, 拒绝 ../../etc/passwd 等路径穿越尝试。
+    """
+    if not _AWEME_ID_PATTERN.match(aweme_id):
+        raise HTTPException(status_code=400, detail="aweme_id 格式非法")

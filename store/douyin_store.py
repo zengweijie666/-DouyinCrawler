@@ -168,7 +168,16 @@ async def _save_aweme_to_sqlite(content_item: Dict) -> None:
            aweme_url, cover_url, video_download_url, music_download_url, note_download_url, source_keyword)
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(aweme_id) DO UPDATE SET
-           title=excluded.title, `desc`=excluded.`desc`, last_modify_ts=excluded.last_modify_ts""",
+           aweme_type=excluded.aweme_type, title=excluded.title, `desc`=excluded.`desc`,
+           create_time=excluded.create_time, creator_hash=excluded.creator_hash,
+           nickname=excluded.nickname, liked_count=excluded.liked_count,
+           collected_count=excluded.collected_count, comment_count=excluded.comment_count,
+           share_count=excluded.share_count, last_modify_ts=excluded.last_modify_ts,
+           aweme_url=excluded.aweme_url, cover_url=excluded.cover_url,
+           video_download_url=excluded.video_download_url,
+           music_download_url=excluded.music_download_url,
+           note_download_url=excluded.note_download_url,
+           source_keyword=excluded.source_keyword""",
         (
             aweme_id, content_item.get("aweme_type"), content_item.get("title"),
             content_item.get("desc"), content_item.get("create_time"),
@@ -309,12 +318,46 @@ async def update_dy_aweme_comment(aweme_id: str, comment_item: Dict) -> None:
 
 
 async def save_creator(user_id: str, creator: Dict) -> None:
-    """教学版:创作者个人资料不落库。
+    """保存创作者信息到 creator 表(存在则更新)。
     Args:
-        user_id: 用户 ID
-        creator: 创作者信息
+        user_id: sec_user_id(用于日志,实际用 creator 内的 sec_uid)
+        creator: 抖音 get_user_info 返回的完整用户信息 dict
+    核心逻辑:
+        - 从 creator 提取 sec_uid/nickname/avatar_url/signature
+        - 用 anonymize_user_id(uid) 作为 creator_hash 主键
+        - INSERT OR REPLACE, video_count/total_liked_count 由 migrate 聚合, 此处不动
     """
-    return
+    if not creator:
+        return
+    try:
+        db = await get_db()
+        uid = creator.get("uid") or ""
+        creator_hash = anonymize_user_id(uid) if uid else ""
+        sec_uid = creator.get("sec_uid") or user_id or ""
+        nickname = mask_nickname(creator.get("nickname") or "")
+        # 头像: 优先 avatar_url, 回退 avatar_thumb.url_list[0]
+        avatar_url = creator.get("avatar_url") or ""
+        if not avatar_url:
+            avatar_thumb = creator.get("avatar_thumb") or {}
+            url_list = avatar_thumb.get("url_list") or []
+            if url_list:
+                avatar_url = url_list[0]
+        signature = creator.get("signature") or ""
+        now = int(time.time())
+        await db.execute(
+            """INSERT INTO creator (creator_hash, sec_user_id, nickname, avatar_url, signature,
+               first_crawl_ts, last_crawl_ts)
+               VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(creator_hash) DO UPDATE SET
+               sec_user_id=excluded.sec_user_id, nickname=excluded.nickname,
+               avatar_url=excluded.avatar_url, signature=excluded.signature,
+               last_crawl_ts=excluded.last_crawl_ts""",
+            (creator_hash, sec_uid, nickname, avatar_url, signature, now, now),
+        )
+        await db.commit()
+        utils.logger.info(f"[store.save_creator] creator_hash={creator_hash} sec_uid={sec_uid[:20]}...")
+    except Exception as e:
+        utils.logger.error(f"[store.save_creator] 写入失败: {e}")
 
 
 async def update_dy_aweme_image(aweme_id, pic_content, extension_file_name) -> None:

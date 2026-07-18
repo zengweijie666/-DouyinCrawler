@@ -20,6 +20,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from backend.db import db_lock, get_db
+from backend.routers._common import validate_aweme_id
 from backend.schemas import Category
 
 router = APIRouter()
@@ -211,9 +212,12 @@ async def assign_video_categories(aweme_id: str, body: VideoCategoryAssign):
         body: VideoCategoryAssign(category_ids)
     Returns:
         dict: {"ok": true}
+    Raises:
+        HTTPException 400: aweme_id 格式非法
     核心逻辑: 直接覆盖式写入(不删旧关联, 由前端传完整列表;
              如需替换语义, 前端可先调 DELETE 再 POST)。
     """
+    validate_aweme_id(aweme_id)
     db = await get_db()
     async with db_lock():
         for cid in body.category_ids:
@@ -232,8 +236,11 @@ async def get_video_categories(aweme_id: str):
         aweme_id: 视频 ID
     Returns:
         List[Category]
+    Raises:
+        HTTPException 400: aweme_id 格式非法
     核心逻辑: JOIN aweme_category 取该视频的分类。
     """
+    validate_aweme_id(aweme_id)
     db = await get_db()
     cursor = await db.execute(
         """

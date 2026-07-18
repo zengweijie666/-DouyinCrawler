@@ -12,7 +12,7 @@
  *   - 点击/回车/空格跳转 /videos/{aweme_id}
  *   - 收藏按钮阻止冒泡，避免触发卡片跳转
  */
-import { useState, type KeyboardEvent, type MouseEvent } from "react"
+import { useEffect, useState, type KeyboardEvent, type MouseEvent } from "react"
 import { useNavigate } from "react-router-dom"
 import { useMutation } from "@tanstack/react-query"
 import { Heart, Play, Star } from "lucide-react"
@@ -40,6 +40,11 @@ export function VideoCard({ video, onToggleFavorite }: VideoCardProps) {
   const navigate = useNavigate()
   const [imgError, setImgError] = useState(false)
   const [isFav, setIsFav] = useState(video.is_favorite)
+
+  // 父组件刷新传入新 is_favorite 时同步本地状态
+  useEffect(() => {
+    setIsFav(video.is_favorite)
+  }, [video.is_favorite])
 
   /** 收藏切换 mutation：根据当前状态决定 POST（新增）或 DELETE（取消） */
   const favMutation = useMutation({
