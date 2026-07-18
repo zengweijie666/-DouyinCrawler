@@ -33,6 +33,10 @@
 - **前端触发抓取**:在浏览器输入博主链接即可抓取,实时显示已抓取视频数
 - **数据存储**:JSONL + SQLite(含 FTS5 全文索引)
 - **断点续跑**:口播稿生成支持断点续传,已生成的自动跳过
+- **生产级性能**:GZip 压缩 / 静态资源长缓存 / 路由级代码分割(首屏 JS < 100KB gzip)
+- **可观测性**:每个响应注入 `X-Request-ID` 头,异常日志含完整堆栈与请求 ID 便于排查
+- **数据安全**:aweme_id 路径校验防穿越 / CORS 白名单 / 异常脱敏不泄露内部错误
+- **并发安全**:SQLite WAL 模式 / jsonl 写入加锁 / migrate 事务化
 
 ---
 
@@ -315,6 +319,8 @@ cd ..                    # 回到项目根目录
 | `WHISPER_DEVICE` | `auto` | 设备:`auto` / `cpu` / `cuda` |
 | `WHISPER_LANGUAGE` | `zh` | 语言(中文) |
 | `WHISPER_COMPUTE_TYPE` | `int8` | 计算精度:`int8`(CPU 推荐)/ `float16`(GPU)/ `float32` |
+| `WHISPER_BEAM_SIZE` | `5` | beam_size 越大越准但越慢(常用 1/3/5) |
+| `WHISPER_VAD_FILTER` | `true` | 是否过滤静音段(减少幻觉) |
 
 **模型选择建议**:
 
@@ -410,6 +416,19 @@ cd ..                    # 回到项目根目录
 - SQLite 数据库:`data/sqlite/douyin.db`
 - JSONL 数据:`data/jsonl/douyin.jsonl`
 - 可用 DB Browser for SQLite 等工具直接查看
+
+### Q11:接口报错如何排查?
+
+- 每个响应都带 `X-Request-ID` 头(可由客户端传入,否则后端生成 uuid4)
+- 500 错误响应体含 `trace_id`,与日志中的 `request_id` 一致
+- 查看 `logs/app.log`,搜索对应 `request_id` 即可定位完整堆栈
+
+### Q12:前端加载速度优化?
+
+- 已启用路由级 lazy import(按需加载各页面 chunk)
+- `/assets/*` 静态资源长缓存 1 年(Vite hash 命名,immutable)
+- 后端 GZip 压缩 > 1KB 响应
+- 首屏 JS gzip 后 < 100KB
 
 ---
 
